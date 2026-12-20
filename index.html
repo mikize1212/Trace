@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trace Studio</title>
+<meta name="claude:search" content="A drawing trace app. Open the camera over a sheet of paper, pick a reference image and it floats on top so you can trace it by hand. Has opacity slider, pinch to zoom and rotate, lock, flashlight and line-art filter. Similar to AR drawing or sketch projector apps.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f4f1ea;--fg:#1c1b19;--card:#ffffff;--accent:#e8590c;--accent-fg:#ffffff;--line:#d9d4c8;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#17161a;--fg:#f2efe8;--card:#26252b;--accent:#ff8a3d;--accent-fg:#1c1b19;--line:#3a3941}}
+:root[data-theme="dark"]{--bg:#17161a;--fg:#f2efe8;--card:#26252b;--accent:#ff8a3d;--accent-fg:#1c1b19;--line:#3a3941}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+#start{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
+#start h1{margin:0;font-size:30px}
+#start p{margin:0;max-width:320px;line-height:1.45;opacity:.8}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:14px;padding:13px 18px;font-size:16px;font-weight:600;min-width:220px}
+.btn.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+#app{display:none;position:fixed;inset:0;background:#000;overflow:hidden}
+#cam,#bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#stage{position:absolute;inset:0;touch-action:none}
+#ov{position:absolute;left:50%;top:50%;max-width:80%;max-height:70%;transform-origin:center;pointer-events:none;user-select:none;-webkit-user-drag:none}
+#bar{position:absolute;left:0;right:0;bottom:0;padding:12px 14px calc(12px + env(safe-area-inset-bottom,0px));background:linear-gradient(transparent,rgba(0,0,0,.75) 30%);display:flex;flex-direction:column;gap:10px}
+.row{display:flex;align-items:center;gap:10px;color:#fff}
+.row input[type=range]{flex:1;accent-color:var(--accent)}
+.tools{display:flex;justify-content:space-between;gap:8px}
+.tool{flex:1;border:0;border-radius:12px;padding:10px 4px;background:rgba(255,255,255,.16);color:#fff;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:3px}
+.tool span{font-size:20px;line-height:1}
+.tool.on{background:var(--accent);color:var(--accent-fg)}
+#toast{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);background:rgba(0,0,0,.75);color:#fff;padding:8px 14px;border-radius:20px;font-size:14px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:90%;text-align:center}
+#toast.show{opacity:1}
+#err{color:#c0392b;max-width:320px;min-height:20px}
+</style>
+</head>
+<body>
+<div id="start">
+  <div style="font-size:52px">✏️</div>
+  <h1>Trace Studio</h1>
+  <p>Prop your phone above a sheet of paper, pick an image, and trace it by hand. Pinch to zoom and rotate, drag to move.</p>
+  <button class="btn primary" id="pick0">1. Choose picture to trace</button>
+  <button class="btn primary" id="go" style="display:none">2. Start camera</button>
+  <button class="btn" id="lb">Light-box mode (no camera)</button>
+  <button class="btn" id="snap">Use a photo of my paper</button>
+  <input type="file" id="snapfile" accept="image/*" capture="environment" hidden>
+  <div id="err"></div>
+</div>
+
+<div id="app">
+  <video id="cam" autoplay playsinline muted></video>
+  <img id="bg" alt="" style="display:none">
+  <div id="stage"><img id="ov" alt="" style="display:none"></div>
+  <div id="toast"></div>
+  <div id="bar">
+    <div class="row"><span>◐</span><input type="range" id="op" min="5" max="100" value="55" aria-label="Opacity"><span id="opv">55%</span></div>
+    <div class="tools">
+      <button class="tool" id="pick"><span>🖼️</span>Image</button>
+      <button class="tool" id="lock"><span>🔓</span>Lock</button>
+      <button class="tool" id="lineart"><span>✒️</span>Lines</button>
+      <button class="tool" id="flip"><span>↔️</span>Flip</button>
+      <button class="tool" id="torch"><span>🔦</span>Light</button>
+      <button class="tool" id="reset"><span>⟲</span>Reset</button>
+    </div>
+  </div>
+  <input type="file" id="file" accept="image/*" hidden>
+</div>
+
+<script>
+(function(){
+var $=function(id){return document.getElementById(id)};
+var cam=$('cam'),ov=$('ov'),stage=$('stage'),toastEl=$('toast');
+var S={x:0,y:0,s:1,r:0,flip:1,locked:false,lines:false,torchOn:false};
+var track=null,wake=null;
+
+function toast(m){toastEl.textContent=m;toastEl.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(function(){toastEl.classList.remove('show')},2200)}
+function apply(){
+  ov.style.transform='translate(-50%,-50%) translate('+S.x+'px,'+S.y+'px) rotate('+S.r+'rad) scale('+(S.s*S.flip)+','+S.s+')';
+  ov.style.opacity=$('op').value/100;
+  ov.style.filter=S.lines?'grayscale(1) contrast(2.2)':'none';
+  ov.style.mixBlendMode=S.lines?'multiply':'normal';
+}
+function resetT(){S.x=0;S.y=0;S.s=1;S.r=0;S.flip=1;$('flip').classList.remove('on');apply()}
+
+$('go').onclick=async function(){
+  $('err').textContent='';
+  try{
+    var st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
+    cam.srcObject=st;track=st.getVideoTracks()[0];
+    $('start').style.display='none';$('app').style.display='block';
+    try{if(navigator.wakeLock)wake=await navigator.wakeLock.request('screen')}catch(e){}
+    if(!ov.getAttribute('src'))setTimeout(function(){toast('Tap Image to choose a picture to trace')},400);
+  }catch(e){
+    $('err').textContent='Live camera isn’t available here. Try light-box mode or a photo of your paper below.';
+  }
+};
+
+function openApp(){$('start').style.display='none';$('app').style.display='block';cam.style.display='none';setTimeout(function(){toast('Tap Image to choose a picture to trace')},400)}
+$('snap').onclick=function(){$('snapfile').click()};
+$('snapfile').onchange=function(e){var f=e.target.files[0];if(!f)return;var bg=$('bg');bg.src=URL.createObjectURL(f);bg.style.display='block';openApp()};
+$('lb').onclick=function(){$('app').style.background='#fff';$('op').value=100;$('opv').textContent='100%';S.lines=true;$('lineart').classList.add('on');openApp();toast('Set screen brightness to max, lay thin paper on the screen')};
+$('pick').onclick=function(){$('file').click()};
+$('pick0').onclick=function(){$('file').click()};
+$('file').onchange=function(e){
+  var f=e.target.files[0];if(!f)return;
+  var u=URL.createObjectURL(f);
+  ov.onload=function(){ov.style.display='block';resetT()};
+  ov.src=u;$('go').style.display='';$('pick0').textContent='Change picture';
+};
+$('op').oninput=function(){$('opv').textContent=$('op').value+'%';apply()};
+$('lock').onclick=function(){S.locked=!S.locked;this.classList.toggle('on',S.locked);this.querySelector('span').textContent=S.locked?'🔒':'🔓';toast(S.locked?'Image locked':'Image unlocked')};
+$('lineart').onclick=function(){S.lines=!S.lines;this.classList.toggle('on',S.lines);apply()};
+$('flip').onclick=function(){S.flip*=-1;this.classList.toggle('on',S.flip<0);apply()};
+$('reset').onclick=resetT;
+$('torch').onclick=async function(){
+  try{
+    var caps=track&&track.getCapabilities?track.getCapabilities():{};
+    if(!caps.torch){toast('Flashlight isn’t supported in this browser');return}
+    S.torchOn=!S.torchOn;
+    await track.applyConstraints({advanced:[{torch:S.torchOn}]});
+    this.classList.toggle('on',S.torchOn);
+  }catch(e){toast('Flashlight isn’t supported in this browser')}
+};
+
+var P=new Map();
+function pts(){return Array.from(P.values())}
+stage.addEventListener('pointerdown',function(e){
+  if(S.locked)return;
+  stage.setPointerCapture(e.pointerId);P.set(e.pointerId,{x:e.clientX,y:e.clientY});
+});
+stage.addEventListener('pointermove',function(e){
+  if(S.locked||!P.has(e.pointerId))return;
+  var old=pts().map(function(p){return{x:p.x,y:p.y}});
+  P.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  var now=pts();
+  if(now.length===1){
+    S.x+=now[0].x-old[0].x;S.y+=now[0].y-old[0].y;
+  }else if(now.length>=2){
+    var d0=Math.hypot(old[0].x-old[1].x,old[0].y-old[1].y)||1;
+    var d1=Math.hypot(now[0].x-now[1].x,now[0].y-now[1].y)||1;
+    var a0=Math.atan2(old[1].y-old[0].y,old[1].x-old[0].x);
+    var a1=Math.atan2(now[1].y-now[0].y,now[1].x-now[0].x);
+    S.s=Math.min(8,Math.max(.1,S.s*d1/d0));
+    S.r+=(a1-a0)*S.flip;
+    S.x+=(now[0].x+now[1].x)/2-(old[0].x+old[1].x)/2;
+    S.y+=(now[0].y+now[1].y)/2-(old[0].y+old[1].y)/2;
+  }
+  apply();
+});
+function up(e){P.delete(e.pointerId)}
+stage.addEventListener('pointerup',up);stage.addEventListener('pointercancel',up);
+stage.addEventListener('wheel',function(e){if(S.locked)return;e.preventDefault();S.s=Math.min(8,Math.max(.1,S.s*(e.deltaY<0?1.06:.94)));apply()},{passive:false});
+document.addEventListener('visibilitychange',async function(){
+  if(document.visibilityState==='visible'&&navigator.wakeLock&&$('app').style.display==='block'){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
+});
+apply();
+})();
+</script>
+</body>
+</html>
